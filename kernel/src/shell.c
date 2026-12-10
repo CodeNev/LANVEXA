@@ -3,62 +3,136 @@
 #include "io.h"
 #include <stdint.h>
 
-static void vga_putchar(char c) {
-    static int pos = 0;
-    volatile uint16_t *vga = (uint16_t *)0xB8000;
-    if (c == '\n') pos += 80 - (pos % 80);
-    else if (c == '\b') { if (pos > 0) { pos--; vga[pos] = 0x0F20; } }
-    else vga[pos++] = (0x0F << 8) | c;
-    if (pos >= 80 * 25) pos = 0;
+#define VGA_WIDTH  80
+#define VGA_HEIGHT 25
+
+static volatile uint16_t *const vga = (uint16_t *)0xB8000;
+static int vga_pos = 0;
+
+static void vga_clear_row(int row) {
+    for (int i = 0; i < VGA_WIDTH; i++)
+        vga[row * VGA_WIDTH + i] = 0x0F20;
 }
-static void vga_print(const char *s) { while (*s) vga_putchar(*s++); }
+
+static void vga_scroll(void) {
+    for (int i = 0; i < (VGA_HEIGHT - 1) * VGA_WIDTH; i++)
+        vga[i] = vga[i + VGA_WIDTH];
+    vga_clear_row(VGA_HEIGHT - 1);
+    vga_pos = (VGA_HEIGHT - 1) * VGA_WIDTH;
+}
+
+static void vga_putchar(char c) {
+    if (c == '\n') {
+        vga_pos += VGA_WIDTH - (vga_pos % VGA_WIDTH);
+    } else if (c == '\b') {
+        if (vga_pos > 0) {
+            vga_pos--;
+            vga[vga_pos] = 0x0F20;
+        }
+    } else if (c == '\t') {
+        int next = (vga_pos + 4) & ~3;
+        while (vga_pos < next && vga_pos < VGA_WIDTH * VGA_HEIGHT)
+            vga[vga_pos++] = 0x0F20;
+    } else {
+        vga[vga_pos++] = (uint16_t)((0x0F << 8) | (uint8_t)c);
+    }
+    if (vga_pos >= VGA_WIDTH * VGA_HEIGHT)
+        vga_scroll();
+}
+
+static void vga_print(const char *s) {
+    while (*s) vga_putchar(*s++);
+}
+
+static int str_cmp(const char *a, const char *b) {
+    while (*a && *b && *a == *b) { a++; b++; }
+    return (int)(uint8_t)*a - (int)(uint8_t)*b;
+}
+
+/* Strip leading and trailing whitespace in place. */
+static void str_trim(char *s) {
+    char *start = s;
+    while (*start == ' ' || *start == '\t') start++;
+    if (start != s) {
+        char *d = s;
+        while (*start) *d++ = *start++;
+        *d = '\0';
+    }
+    int len = 0;
+    while (s[len]) len++;
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t'))
+        s[--len] = '\0';
+}
 
 static void read_line(char *buf, int max) {
     int i = 0;
-    while (i < max - 1) {
+    for (;;) {
         char c = keyboard_getchar();
-        if (c == '\n') { vga_putchar('\n'); break; }
-        else if (c == '\b') { if (i > 0) { i--; vga_putchar('\b'); } }
-        else { buf[i++] = c; vga_putchar(c); }
+
+        if (c == '\n' || c == '\r') {
+            vga_putchar('\n');
+            buf[i] = '\0';
+            return;
+        } else if (c == '\b') {
+            if (i > 0) { i--; vga_putchar('\b'); }
+        } else if (c == '\t') {
+            if (i < max - 1) { buf[i++] = ' '; vga_putchar(' '); }
+        } else if (c >= 32 && c < 127) {
+            if (i < max - 1) { buf[i++] = c; vga_putchar(c); }
+        }
     }
-    buf[i] = '\0';
-}
-static int strcmp_simple(const char *a, const char *b) {
-    while (*a && *b && *a == *b) { a++; b++; }
-    return *a - *b;
 }
 
 static void cmd_help(void) {
-    vga_print("PSY-NEL OS Commands:\n");
-    vga_print("  help   - Show this message\n");
-    vga_print("  echo   - Print text\n");
-    vga_print("  clear  - Clear screen\n");
-    vga_print("  reboot - Restart the system\n");
+    vga_print("PsyNel Shell - Commands\n");
+    vga_print("  help    Show this message\n");
+    vga_print("  echo    Print text\n");
+    vga_print("  clear   Clear the screen\n");
+    vga_print("  reboot  Restart the system\n");
 }
-static void cmd_echo(const char *args) { vga_print(args); vga_putchar('\n'); }
+
 static void cmd_clear(void) {
-    volatile uint16_t *vga = (uint16_t *)0xB8000;
-    for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0F20;
+    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++)
+        vga[i] = 0x0F20;
+    vga_pos = 0;
 }
+
 static void cmd_reboot(void) {
+    for (int i = 0; i < 1000; i++) {
+        if (!(inb(0x64) & 0x02)) break;
+        io_wait();
+    }
     outb(0x64, 0xFE);
-    while (1) __asm__ volatile ("hlt");
+    for (;;) __asm__ volatile ("hlt");
 }
 
 void shell_run(void) {
     char line[256];
-    vga_print("\nPSY-NEL OS v0.1\nType 'help' for commands.\n\n");
-    while (1) {
-        vga_print("PSY-NEL> ");
+
+    cmd_clear();
+    vga_print("PsyNel OS v0.1\n");
+    vga_print("Type 'help' for commands.\n\n");
+
+    for (;;) {
+        vga_print("PsyNel> ");
         read_line(line, sizeof(line));
-        char *cmd = line, *args = line;
+        str_trim(line);
+
+        if (line[0] == '\0') continue;
+
+        char *cmd  = line;
+        char *args = line;
         while (*args && *args != ' ') args++;
-        if (*args == ' ') { *args = '\0'; args++; }
-        if (strcmp_simple(cmd, "help") == 0) cmd_help();
-        else if (strcmp_simple(cmd, "echo") == 0) cmd_echo(args);
-        else if (strcmp_simple(cmd, "clear") == 0) cmd_clear();
-        else if (strcmp_simple(cmd, "reboot") == 0) cmd_reboot();
-        else if (cmd[0] != '\0') {
+        if (*args == ' ') {
+            *args++ = '\0';
+            while (*args == ' ') args++;
+        }
+
+        if      (str_cmp(cmd, "help")   == 0) cmd_help();
+        else if (str_cmp(cmd, "echo")   == 0) { vga_print(args); vga_putchar('\n'); }
+        else if (str_cmp(cmd, "clear")  == 0) cmd_clear();
+        else if (str_cmp(cmd, "reboot") == 0) cmd_reboot();
+        else {
             vga_print("Unknown command: ");
             vga_print(cmd);
             vga_putchar('\n');
