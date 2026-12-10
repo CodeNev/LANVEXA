@@ -31,7 +31,6 @@ jobs:
 
       - name: Clean stale dependency directories
         run: |
-          # اگر پوشه وابستگی بدون .git وجود دارد (از کامیت قبلی)، پاکش کن
           for d in freestanding-c-hdrs freestanding-lgrt gmake-toolchain-helper limine-protocol; do
             if [ -d "kernel/$d" ] && [ ! -d "kernel/$d/.git" ]; then
               echo "Removing stale non-git dir: kernel/$d"
@@ -45,7 +44,6 @@ jobs:
           file kernel/get-deps || true
           head -1 kernel/get-deps | xxd | head -1 || true
 
-          # حذف BOM و تبدیل CRLF به LF
           sed -i '1s/^\xEF\xBB\xBF//' kernel/get-deps
           sed -i 's/\r$//' kernel/get-deps
           chmod +x kernel/get-deps
@@ -55,34 +53,28 @@ jobs:
           head -1 kernel/get-deps | xxd | head -1 || true
           ls -l kernel/get-deps
 
+      - name: Show limine.conf
+        run: |
+          echo "--- limine.conf content ---"
+          cat limine.conf
+          echo "--- end ---"
+
       - name: Build ISO
         run: make all
 
-      - name: List build artifacts
-        run: |
-          echo "--- Build artifacts ---"
-          ls -la *.iso 2>/dev/null || echo "no ISO at root"
-          find . -maxdepth 2 -name "*.iso" -type f 2>/dev/null || true
-          find . -maxdepth 3 -name "*.elf" -type f 2>/dev/null || true
-
-      - name: QEMU smoke test
+      - name: Inspect ISO layout
         run: |
           ISO=$(find . -maxdepth 3 -name "*.iso" -type f | head -n1)
           if [ -z "$ISO" ]; then
-            echo "ERROR: No ISO found to test"
+            echo "ERROR: No ISO found"
             exit 1
           fi
-          echo "Testing ISO: $ISO"
-          timeout 20s qemu-system-x86_64 -cdrom "$ISO" -display none \
-            -serial stdio | tee /tmp/qemu-out.txt || true
-          echo "--- QEMU output ---"
-          cat /tmp/qemu-out.txt || true
-          # بررسی رسیدن به پرامپت شل
-          if grep -q "PSY-NEL>" /tmp/qemu-out.txt; then
-            echo "SUCCESS: PSY-NEL shell prompt detected"
-          else
-            echo "WARNING: shell prompt not detected (kernel may not have reached shell yet)"
-          fi
+          echo "ISO: $ISO"
+          echo "--- Files inside ISO ---"
+          xorriso -indev "$ISO" -find / -type f -exec ls -l {} \; 2>/dev/null || true
+          echo "--- Kernel file check ---"
+          xorriso -indev "$ISO" -find /boot/kernel -type f -exec ls -l {} \; 2>/dev/null || echo "not at /boot/kernel"
+          xorriso -indev "$ISO" -find /kernel -type f -exec ls -l {} \; 2>/dev/null || echo "not at /kernel"
 
       - name: Upload ISO artifact
         if: always()
@@ -93,3 +85,22 @@ jobs:
             **/*.iso
           if-no-files-found: warn
           retention-days: 7
+
+      - name: QEMU smoke test
+        if: always()
+        run: |
+          ISO=$(find . -maxdepth 3 -name "*.iso" -type f | head -n1)
+          if [ -z "$ISO" ]; then
+            echo "ERROR: No ISO to test"
+            exit 1
+          fi
+          echo "Testing ISO: $ISO"
+          timeout 25s qemu-system-x86_64 -cdrom "$ISO" -display none \
+            -serial stdio -no-reboot 2>&1 | tee /tmp/qemu-out.txt || true
+          echo "--- QEMU output ---"
+          cat /tmp/qemu-out.txt || true
+          if grep -q "PSY-NEL>" /tmp/qemu-out.txt; then
+            echo "SUCCESS: PSY-NEL shell prompt detected"
+          else
+            echo "WARNING: shell prompt not detected (check QEMU output above)"
+          fi
