@@ -29,6 +29,32 @@ jobs:
             nasm \
             g++
 
+      - name: Verify limine.conf location
+        run: |
+          echo "--- Project root ---"
+          ls -la
+          echo "--- limine.conf at root? ---"
+          if [ -f "limine.conf" ]; then
+            echo "OK: limine.conf is at project root"
+            echo "--- Content ---"
+            cat limine.conf
+          else
+            echo "ERROR: limine.conf NOT found at project root"
+            if [ -f "kernel/limine.conf" ]; then
+              echo "Moving kernel/limine.conf to project root..."
+              mv kernel/limine.conf ./limine.conf
+              cat limine.conf
+            else
+              echo "ERROR: limine.conf not found anywhere!"
+              exit 1
+            fi
+          fi
+          echo "--- Remove stray kernel/limine.conf to avoid confusion ---"
+          if [ -f "kernel/limine.conf" ] && [ -f "limine.conf" ]; then
+            echo "WARNING: duplicate limine.conf detected in kernel/, removing it"
+            rm -f kernel/limine.conf
+          fi
+
       - name: Clean stale dependency directories
         run: |
           for d in freestanding-c-hdrs freestanding-lgrt gmake-toolchain-helper limine-protocol; do
@@ -40,24 +66,15 @@ jobs:
 
       - name: Sanitize get-deps script
         run: |
-          echo "--- Before fix ---"
-          file kernel/get-deps || true
-          head -1 kernel/get-deps | xxd | head -1 || true
-
+          if [ ! -f "kernel/get-deps" ]; then
+            echo "ERROR: kernel/get-deps missing!"
+            exit 1
+          fi
           sed -i '1s/^\xEF\xBB\xBF//' kernel/get-deps
           sed -i 's/\r$//' kernel/get-deps
           chmod +x kernel/get-deps
-
-          echo "--- After fix ---"
-          file kernel/get-deps || true
-          head -1 kernel/get-deps | xxd | head -1 || true
+          file kernel/get-deps
           ls -l kernel/get-deps
-
-      - name: Show limine.conf
-        run: |
-          echo "--- limine.conf content ---"
-          cat limine.conf
-          echo "--- end ---"
 
       - name: Build ISO
         run: make all
@@ -72,19 +89,14 @@ jobs:
           echo "ISO: $ISO"
           echo "--- Files inside ISO ---"
           xorriso -indev "$ISO" -find / -type f -exec ls -l {} \; 2>/dev/null || true
+          echo "--- Config file location check ---"
+          for p in /limine.conf /boot/limine/limine.conf /boot/limine.conf /EFI/limine/limine.conf; do
+            echo "checking $p ..."
+            xorriso -indev "$ISO" -find "$p" -type f -exec cat {} \; 2>/dev/null && echo "  ^ found at $p" || echo "  not at $p"
+          done
           echo "--- Kernel file check ---"
           xorriso -indev "$ISO" -find /boot/kernel -type f -exec ls -l {} \; 2>/dev/null || echo "not at /boot/kernel"
           xorriso -indev "$ISO" -find /kernel -type f -exec ls -l {} \; 2>/dev/null || echo "not at /kernel"
-
-      - name: Upload ISO artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: psy-nel-iso
-          path: |
-            **/*.iso
-          if-no-files-found: warn
-          retention-days: 7
 
       - name: QEMU smoke test
         if: always()
@@ -102,5 +114,15 @@ jobs:
           if grep -q "PSY-NEL>" /tmp/qemu-out.txt; then
             echo "SUCCESS: PSY-NEL shell prompt detected"
           else
-            echo "WARNING: shell prompt not detected (check QEMU output above)"
+            echo "WARNING: shell prompt not detected"
           fi
+
+      - name: Upload ISO artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psy-nel-iso
+          path: |
+            **/*.iso
+          if-no-files-found: warn
+          retention-days: 7
