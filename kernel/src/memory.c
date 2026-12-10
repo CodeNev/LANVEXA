@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <memory.h>
-
+#include "memory.h"    /* was: #include <memory.h> */
 // GCC and Clang reserve the right to generate calls to the following 4
 // functions even if they are not directly called. They must be implemented as
 // the C specification mandates. DO NOT remove or rename these functions, or
