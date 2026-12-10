@@ -19,6 +19,15 @@ static volatile struct limine_framebuffer_request framebuffer_request = {
     .revision = 0
 };
 
+/* HHDM = Higher Half Direct Map. Gives us the virtual base address that
+ * maps to physical address 0. Required to access physical memory
+ * (VGA text buffer at 0xB8000, MMIO, etc.) from a higher-half kernel. */
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_hhdm_request hhdm_request = {
+    .id = LIMINE_HHDM_REQUEST_ID,
+    .revision = 0
+};
+
 static void hcf(void) {
     for (;;) __asm__ volatile ("hlt");
 }
@@ -26,7 +35,6 @@ static void hcf(void) {
 /* ---- Kernel entry point -------------------------------------------- */
 
 void kmain(void) {
-    /* Interrupts are off during setup (Limine leaves them masked too). */
     __asm__ volatile ("cli");
 
     serial_init();
@@ -41,12 +49,23 @@ void kmain(void) {
     keyboard_init();
     serial_print("[PsyNel] Keyboard IRQ1 enabled\n");
 
+    /* Fetch HHDM offset from Limine. */
+    uint64_t hhdm = 0;
+    if (hhdm_request.response != NULL) {
+        hhdm = hhdm_request.response->offset;
+        serial_print("[PsyNel] HHDM offset acquired\n");
+    } else {
+        serial_print("[PsyNel] WARNING: HHDM response NULL\n");
+    }
+
+    shell_set_hhdm(hhdm);
+    serial_print("[PsyNel] Shell initialized\n");
+
     __asm__ volatile ("sti");
     serial_print("[PsyNel] Interrupts on, entering shell\n");
 
     shell_run();
 
-    /* Not reached. */
     serial_print("[PsyNel] shell returned unexpectedly\n");
     hcf();
 }
